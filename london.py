@@ -79,9 +79,14 @@ def load(path):
 
 
 def place(alt, az):
-    """Same scale both ways. The sun's top edge meets the rooftops exactly at sunrise and sunset."""
-    k = W / 270                                       # degrees 45 to 315, so midsummer sun stays in frame
-    return (az - 45) * k, 440 + SUN_R - (alt + .27) * k
+    """Compass direction runs left to right, 45 to 315 degrees, so the midsummer sun stays in frame.
+
+    The sun's top edge meets the rooftops exactly at sunrise and sunset. Height is
+    stretched near the horizon so the low winter sun still clears the buildings.
+    """
+    a = alt + .27
+    rise = 238 * math.log1p(a / 15) if a > 0 else a * 238 / 15
+    return (az - 45) / 270 * W, 440 + SUN_R - rise
 
 
 def weeks_of(days):
@@ -166,7 +171,7 @@ def scene(days, t):
 
     # far blocks: scenery only
     o.append('<g id="town">')
-    for layer, (tone, low, high) in enumerate([(.2, 50, 150), (.38, 30, 105)]):
+    for layer, (tone, low, high) in enumerate([(.2, 34, 74), (.38, 24, 54)]):
         rng, x, d = random.Random(layer + 3), -10, f"M-10 {BANK}"
         while x < W + 10:
             w, h = rng.randint(16, 44), rng.randint(low, high)
