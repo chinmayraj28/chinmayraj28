@@ -1,0 +1,41 @@
+name: Redraw London
+
+on:
+  schedule:
+    - cron: "3-59/10 * * * *" # every 10 minutes, off the busy top of the hour
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [london.py, .github/workflows/london.yml]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: london
+  cancel-in-progress: true
+
+jobs:
+  draw:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - name: Fetch a year of contributions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api graphql -F login="$GITHUB_REPOSITORY_OWNER" -f query='
+            query($login: String!) { user(login: $login) { contributionsCollection { contributionCalendar {
+              weeks { contributionDays { date contributionCount } } } } } }' > contrib.json
+      - name: Draw the skyline
+        run: python3 london.py contrib.json london.svg
+      - name: Publish to the art branch
+        run: |
+          # One commit, replaced every time, so redraws never pile up in the history.
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch --orphan art
+          git add london.svg
+          git commit -qm "London at $(TZ=Europe/London date '+%H:%M on %d %b %Y')"
+          git push -f origin art
