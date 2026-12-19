@@ -2,9 +2,9 @@
 
 <a href="https://chinmayraj.tech"><img src="https://london-skyline.vercel.app/london.svg" width="100%" alt="An animated London skyline on the Thames, with the London time it was drawn. Each building is one week of the last year, each lit window is one commit, and the crane marks this week."></a>
 
-[![chinmayraj.tech](https://img.shields.io/badge/chinmayraj.tech-111111?style=for-the-badge&logo=safari&logoColor=white)](https://chinmayraj.tech)
-[![LinkedIn](https://img.shields.io/badge/LINKEDIN-111111?style=for-the-badge&logo=linkedin&logoColor=white)](https://linkedin.com/in/chinmayraj)
-[![Email](https://img.shields.io/badge/SAY_HELLO-111111?style=for-the-badge&logo=gmail&logoColor=white)](mailto:chinmayrajstudent@gmail.com)
+<a href="https://chinmayraj.tech"><picture><source media="(prefers-color-scheme: dark)" srcset="icons/portfolio-dark.svg"><img src="icons/portfolio-light.svg" height="40" alt="chinmayraj.tech"></picture></a>
+<a href="https://linkedin.com/in/chinmayraj"><picture><source media="(prefers-color-scheme: dark)" srcset="icons/linkedin-dark.svg"><img src="icons/linkedin-light.svg" height="40" alt="LinkedIn"></picture></a>
+<a href="mailto:chinmayrajstudent@gmail.com"><picture><source media="(prefers-color-scheme: dark)" srcset="icons/email-dark.svg"><img src="icons/email-light.svg" height="40" alt="Say hello by email"></picture></a>
 
 </div>
 

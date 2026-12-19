@@ -191,22 +191,23 @@ def contrast(a, b):
 
 
 def labels(light, wx, near, glass, local):
-    """The time this was drawn, top left, and the key, top right, in whichever ink reads better on this sky."""
-    behind = [light["cols"][0][1], light["cols"][-1][1]] if wx["low"] < .98 else []
+    """The time this was drawn, top left, the site, top centre, and the key, top right, in whichever ink reads better on this sky."""
+    behind = [light["cols"][i][1] for i in (0, len(light["cols"]) // 2, -1)] if wx["low"] < .98 else []
     if max(wx["low"], wx["mid"], wx["high"]) > .05:
-        behind += [c for tone in ("cloud", "shade") for n in ("low", "mid", "high") if wx[n] > .05 for c in (light[tone][n][0], light[tone][n][-1])]
+        behind += [c for tone in ("cloud", "shade") for n in ("low", "mid", "high") if wx[n] > .05 for c in (light[tone][n][i] for i in (0, 2, -1))]
     ink = max(("#0d1726", "#ffffff"), key=lambda c: min(contrast(c, b) for b in behind))
     worst = min(contrast(ink, b) for b in behind)
     other = "#ffffff" if ink != "#ffffff" else "#0d1726"
     # where cloud edges cross the corners, a soft patch of haze keeps the text readable
     mist = min(.62, (5.5 - worst) * .22) if worst < 5.5 else 0
     patch = (f'<radialGradient id="mist"><stop offset="0" stop-color="{other}" stop-opacity="{mist:.2f}"/><stop offset=".45" stop-color="{other}" stop-opacity="{mist * .72:.2f}"/><stop offset="1" stop-color="{other}" stop-opacity="0"/></radialGradient>'
-             f'<ellipse cx="108" cy="68" rx="230" ry="120" fill="url(#mist)"/><ellipse cx="1166" cy="72" rx="200" ry="125" fill="url(#mist)"/>') if mist else ""
+             f'<ellipse cx="108" cy="68" rx="230" ry="120" fill="url(#mist)"/><ellipse cx="1166" cy="72" rx="200" ry="125" fill="url(#mist)"/><ellipse cx="640" cy="48" rx="220" ry="80" fill="url(#mist)"/>') if mist else ""
     wall = near if ink != "#ffffff" else mix(near, "#ffffff", .22)
     panes = "".join(f"M{x} {y}h3.4v3.4h-3.4z" for x in (4, 9.3, 14.6) for y in (5, 11, 17))
     return (patch + f'<g fill="{ink}" font-family="-apple-system,BlinkMacSystemFont,\'Segoe UI\',Helvetica,Arial,sans-serif">'
             f'<text x="34" y="72" font-size="50" font-weight="600" letter-spacing="-1">{local:%H:%M}</text>'
             f'<text x="36" y="101" font-size="22">London, {local.day} {local:%b}</text>'
+            f'<text x="640" y="58" font-size="30" font-weight="600" text-anchor="middle">chinmayraj.tech</text>'
             f'<g font-size="22"><text x="1136" y="50">one week</text><text x="1136" y="82">one commit</text><text x="1136" y="114">this week</text></g></g>'
             f'<g transform="translate(1100 28)"><path fill="{wall}" d="M0 0h22v26H0z"/><path fill="{glass}" d="{panes}"/></g>'
             f'<path fill="{wall}" d="M1103 66h16v16h-16z"/><path fill="{glass}" d="M1106.5 69.5h9v9h-9z"/>'
