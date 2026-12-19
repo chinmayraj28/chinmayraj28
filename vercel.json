@@ -1,0 +1,5 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": { "api/*.py": { "maxDuration": 20 } },
+  "rewrites": [{ "source": "/london.svg", "destination": "/api/skyline" }]
+}

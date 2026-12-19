@@ -65,10 +65,14 @@ def view_alt(y):
 
 
 def weather(forecast, air):
-    """The few live readings the picture needs."""
-    c = json.load(open(forecast))["current"]
+    """The readings from two saved Open-Meteo replies; the haze one may be missing."""
     try: aod = json.load(open(air))["current"]["aerosol_optical_depth"]
     except (OSError, ValueError, KeyError): aod = None
+    return readings(json.load(open(forecast))["current"], aod)
+
+
+def readings(c, aod=None):
+    """The few live readings the picture needs."""
     return {"low": c["cloud_cover_low"] / 100, "mid": c["cloud_cover_mid"] / 100, "high": c["cloud_cover_high"] / 100,
             "cover": c["cloud_cover"] / 100, "code": c["weather_code"], "wind": c["wind_speed_10m"],
             "rain": c["precipitation"], "seen": c["visibility"] if c["visibility"] is not None else 20000,
