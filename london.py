@@ -1,20 +1,24 @@
 """Draw a calm London skyline as an SVG. Standard library only.
 
-Sky:       real sun, moon and moon phase over London at the given time.
+Sky:       real sun, moon and moon phase; colours from how sunlight scatters (sky.py);
+           live cloud, haze, fog, rain and snow from Open-Meteo.com (CC BY 4.0).
 Buildings: one per week of the last year, oldest on the left. Busier weeks stand taller.
 Windows:   one lit window per contribution (several per window only if a week exceeds 190).
 Crane:     the current week is still being built. Its lamp is on if there was work today or yesterday.
 Landmarks, far blocks, river and boat are scenery.
 
-Usage: london.py contrib.json out.svg [ISO time in UTC]
+Usage: london.py contrib.json weather.json air.json out.svg [ISO time in UTC]
 """
 import json, math, random, sys
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
+from clouds import layer as cloud_layer
+from sky import Sky, exposure, luma, screen
 
 W, H, LAT, LON = 1280, 560, 51.5074, -0.1278
 BANK = 474           # waterline
 SUN_R = 25
+PALE = .15, .85       # how far colours wash out under clear and closed skies; checked against London traffic cameras
 sin, cos, pi, rad, deg = math.sin, math.cos, math.pi, math.radians, math.degrees
 
 
@@ -50,27 +54,77 @@ def refraction(alt):
     return lift * max(0, 1 - max(0, -2 - alt) / 3)
 
 
-# sun altitude: sky top, sky middle, horizon glow, nearest hill
-SKY = [(-16, "#0b1026", "#16203f", "#2b3a5e", "#070b18"),
-       (-8, "#141b3c", "#353a68", "#7a6488", "#0b1022"),
-       (-2, "#2c3765", "#8a6c8f", "#eba98b", "#141730"),
-       (4, "#5b7ba6", "#d3b3ae", "#f8d3a4", "#22304a"),
-       (14, "#7fa9c9", "#bcd3dc", "#f0e6d4", "#2a4a56"),
-       (45, "#6ea6d0", "#b0d3e4", "#e6f0ee", "#27505a")]
-
-
 def mix(a, b, k):
     pa, pb = (tuple(int(c[i:i + 2], 16) for i in (1, 3, 5)) for c in (a, b))
     return "#" + "".join(f"{round(x + (y - x) * k):02x}" for x, y in zip(pa, pb))
 
 
-def palette(alt):
-    if alt <= SKY[0][0]: return SKY[0][1:]
-    for lo, hi in zip(SKY, SKY[1:]):
-        if alt <= hi[0]:
-            k = (alt - lo[0]) / (hi[0] - lo[0])
-            return tuple(mix(a, b, k) for a, b in zip(lo[1:], hi[1:]))
-    return SKY[-1][1:]
+def view_alt(y):
+    """Degrees above the horizon that a height in the picture stands for. Inverse of place()."""
+    return max(0, 15 * math.expm1((440 + SUN_R - y) / 238) - .27)
+
+
+def weather(forecast, air):
+    """The few live readings the picture needs."""
+    c = json.load(open(forecast))["current"]
+    try: aod = json.load(open(air))["current"]["aerosol_optical_depth"]
+    except (OSError, ValueError, KeyError): aod = None
+    return {"low": c["cloud_cover_low"] / 100, "mid": c["cloud_cover_mid"] / 100, "high": c["cloud_cover_high"] / 100,
+            "cover": c["cloud_cover"] / 100, "code": c["weather_code"], "wind": c["wind_speed_10m"],
+            "rain": c["precipitation"], "seen": c["visibility"] if c["visibility"] is not None else 20000,
+            "haze": .12 if aod is None else aod}
+
+
+def air_light(sun, wx):
+    """Everything about the light: sky columns, cloud colours, horizon colour."""
+    s_alt, s_az = sun
+    sky = Sky(s_alt, wx["haze"])
+    xs = sorted({i * W / 10 for i in range(11)} | {max(0, min(W, place(s_alt, s_az)[0]))})
+    ys = [0, 70, 140, 200, 255, 305, 350, 390, 420, 440]
+    away = lambda x: x / W * 270 + 45 - s_az
+    town = lambda alt: [(1.3e-7 + 1.6e-7 * math.exp(-alt / 14)) * k for k in (1.12, 1.0, 1.02)]   # city light at night
+    clear = [[[a + b for a, b in zip(sky.radiance(view_alt(y), away(x)), town(view_alt(y)))] for y in ys] for x in xs]
+    dome = [sum(col[j][k] for col in clear for j in range(len(ys))) / len(xs) / len(ys) for k in range(3)]
+    base = [sum(col[-2][k] for col in clear) / len(xs) for k in range(3)]
+
+    # height, opacity, how strongly a layer shades itself, sunlight left over by the layers above
+    tops = {"low": (1000, 1, 1, (1 - .75 * wx["mid"]) * (1 - .3 * wx["high"])), "mid": (4000, .8, .5, 1 - .3 * wx["high"]), "high": (9000, .4, .1, 1)}
+    cloud, up = {}, max(0, sin(rad(s_alt)))
+    for name, (h, _, selfshade, open_above) in tops.items():
+        direct, thick = sky.sunlight(h), wx[name] ** 1.5 * (.3 if name == "high" else 1)
+        # a low sun shines along the layer, so neighbouring clouds block it
+        lit = open_above * max(0, 1 - wx[name]) ** (selfshade * (.5 + .15 / (up + .06)))
+        row = []
+        for x in (0, W * .25, W * .5, W * .75, W):
+            facing = ((1 + cos(rad(away(x)))) / 2) ** 3
+            leak = luma([direct[c] * up / pi + dome[c] for c in range(3)]) * .28 * thick   # thick cloud mixes all colours to grey
+            row.append([direct[c] * lit * (.05 + .13 * facing)
+                        + dome[c] * .8 * (1 - thick)
+                        + leak * (.96, 1, 1.07)[c]
+                        + 4e-7 * (1.12, 1.0, .95)[c] for c in range(3)])
+        cloud[name] = row
+
+    clear_part = (1 - wx["low"]) * (1 - .8 * wx["mid"]) * (1 - .35 * wx["high"])
+    grey = [sum(sum(row[k] for row in cloud[n]) / 5 * max(.001, wx[n]) for n in cloud) / sum(max(.001, wx[n]) for n in cloud) for k in range(3)]
+    scene_white = [d * clear_part + g * (1 - clear_part) for d, g in zip(dome, grey)]
+    level = luma(scene_white)
+    gain = exposure(level)
+    # eyes and cameras partly cancel the colour of the light; in the dark, vision turns bluish
+    dark = max(0, min(1, (-4.6 - math.log10(max(level, 1e-9))) / 1.6))
+    adapt = [(level / max(v, 1e-12)) ** .5 * (1 + (n - 1) * dark) for v, n in zip(scene_white, (.62, .9, 1.75))]
+    pale = (PALE[0] + (PALE[1] - PALE[0]) * (1 - clear_part)) * (1 - .7 * dark)          # moist city air and cloud wash colours out
+
+    def show(c):
+        c = [v * a for v, a in zip(c, adapt)]
+        return screen([v + (luma(c) - v) * pale for v in c], gain)
+
+    horizon = [b * max(.25, clear_part) + g * (1 - max(.25, clear_part)) for b, g in zip(base, grey)]
+    fog = max(0, 1 - wx["seen"] / 3000) ** .7 * .92
+    horizon = [h + (g - h) * fog for h, g in zip(horizon, grey)]
+    return {"fog": fog, "sky": sky, "xs": xs, "ys": ys, "cols": [[show(c) for c in col] for col in clear],
+            "cloud": {n: [show(c) for c in row] for n, row in cloud.items()},
+            "shade": {n: [show([v * .86 for v in c]) for c in row] for n, row in cloud.items()},
+            "glow": show(horizon), "veil": show(grey), "air": show(scene_white), "opacity": {n: t[1] for n, t in tops.items()}}
 
 
 def load(path):
@@ -123,32 +177,44 @@ def landmarks(c, line, glass, night, local):
     return "".join(o)
 
 
-def scene(days, t):
+def scene(days, t, wx):
     (s_alt, s_az), (m_alt, m_az), phase = bodies(t)
-    top, mid, glow, near = palette(s_alt)
+    light = air_light((s_alt, s_az), wx)
+    glow = light["glow"]
     night = max(0, min(1, (-s_alt - 3) / 9))
     day = max(0, min(1, (s_alt + 1) / 9))
     dusk = max(0, min(1, (6 - s_alt) / 8))            # windows come on as the sun gets low
-    near = mix(near, "#3a5068", day)
-    glow = mix(glow, "#6b5a68", .35 * night)          # city light on the horizon
+    near = mix(mix(light["air"], "#0a1020", .90), mix(light["air"], "#1b2f47", .80), day)
+    clearness = lambda km: math.exp(-2.2 * km * 1000 / max(wx["seen"], 50))   # haze hides what is far
     glass = mix("#dcebf2", "#ffd58a", dusk)
     o = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" role="img" aria-label="The London skyline under its current sky. Each building is a week of the last year and each lit window is a commit">']
     o.append('<style>@keyframes tw{50%{opacity:.25}}@keyframes bl{0%,60%,100%{opacity:.15}30%{opacity:1}}@keyframes dr{from{transform:translateX(-60px)}to{transform:translateX(60px)}}'
              '@keyframes ro{to{transform:rotate(360deg)}}@keyframes sh{from{transform:translateX(-14px)}to{transform:translateX(14px)}}@keyframes bo{from{transform:translateX(-120px)}to{transform:translateX(1400px)}}'
              '.s{animation:tw 6s ease-in-out infinite}.w{animation:tw 14s ease-in-out infinite}.b{animation:bl 5s ease-in-out infinite}.c{animation:dr 60s ease-in-out infinite alternate}'
-             '.eye{animation:ro 300s linear infinite}.h{animation:sh 9s ease-in-out infinite alternate}.boat{animation:bo 260s linear -90s infinite}'
+             '@keyframes fa{to{transform:translateY(560px)}}.ra,.sn{animation:fa 1.5s linear infinite}.eye{animation:ro 300s linear infinite}.h{animation:sh 9s ease-in-out infinite alternate}.boat{animation:bo 260s linear -90s infinite}'
              '@media(prefers-reduced-motion:reduce){*{animation:none!important}.boat{transform:translateX(420px)}}</style><defs>')
-    o.append(f'<linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{top}"/><stop offset=".45" stop-color="{mid}"/><stop offset=".84" stop-color="{glow}"/></linearGradient>')
-    halo = "#fff3d6" if s_alt > 8 else "#ffc98f"
-    o.append(f'<radialGradient id="halo"><stop offset="0" stop-color="{halo}" stop-opacity=".75"/><stop offset=".35" stop-color="{halo}" stop-opacity=".25"/><stop offset="1" stop-color="{halo}" stop-opacity="0"/></radialGradient>')
+    for i, col in enumerate(light["cols"]):
+        stops = "".join(f'<stop offset="{y / 440:.3f}" stop-color="{c}"/>' for y, c in zip(light["ys"], col))
+        o.append(f'<linearGradient id="k{i}" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="440">{stops}</linearGradient>')
+        if i:
+            o.append(f'<linearGradient id="f{i}" gradientUnits="userSpaceOnUse" x1="{light["xs"][i - 1]:.1f}" x2="{light["xs"][i]:.1f}" y1="0" y2="0"><stop offset="0" stop-color="#000"/><stop offset="1" stop-color="#fff"/></linearGradient>'
+                     f'<mask id="m{i}" maskUnits="userSpaceOnUse" x="0" y="0" width="{W}" height="{H}" style="mask-type:luminance" color-interpolation="sRGB"><rect width="{W}" height="{H}" fill="url(#f{i})"/></mask>')
+    for tone in ("cloud", "shade"):
+        for name, row in light[tone].items():
+            stops = "".join(f'<stop offset="{i / 4}" stop-color="{c}"/>' for i, c in enumerate(row))
+            o.append(f'<linearGradient id="{tone}-{name}" gradientUnits="userSpaceOnUse" x1="0" x2="{W}" y1="0" y2="0">{stops}</linearGradient>')
+    beam = light["sky"].sunlight(0, sin(rad(max(s_alt, .2))))
+    halo = "#" + "".join(f"{round(255 * (v / max(beam)) ** .45):02x}" for v in beam)     # the sun's own colour through the air
+    o.append(f'<radialGradient id="halo"><stop offset="0" stop-color="{halo}" stop-opacity=".6"/><stop offset=".35" stop-color="{halo}" stop-opacity=".16"/><stop offset="1" stop-color="{halo}" stop-opacity="0"/></radialGradient>')
     o.append('<radialGradient id="mh"><stop offset="0" stop-color="#dfe6ff" stop-opacity=".3"/><stop offset=".5" stop-color="#dfe6ff" stop-opacity=".08"/><stop offset="1" stop-color="#dfe6ff" stop-opacity="0"/></radialGradient>')
-    cloud = mix(glow, "#ffffff", .35 * (1 - night))
-    o.append(f'<radialGradient id="cl"><stop offset="0" stop-color="{cloud}" stop-opacity="{.5 - .3 * night:.2f}"/><stop offset="1" stop-color="{cloud}" stop-opacity="0"/></radialGradient>')
     o.append(f'<linearGradient id="haze" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{glow}" stop-opacity="0"/><stop offset="1" stop-color="{glow}" stop-opacity=".6"/></linearGradient>')
     water = mix(near, glow, .22)
     o.append(f'<linearGradient id="riv" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{mix(water, glow, .35)}"/><stop offset="1" stop-color="{mix(water, near, .6)}"/></linearGradient>')
     o.append(f'<clipPath id="frame"><rect width="{W}" height="{H}" rx="20"/></clipPath><clipPath id="rc"><rect y="{BANK}" width="{W}" height="{H - BANK}"/></clipPath></defs>')
-    o.append(f'<g clip-path="url(#frame)"><rect width="{W}" height="{H}" fill="url(#sky)"/>')
+    o.append(f'<g clip-path="url(#frame)"><rect width="{W}" height="{H}" fill="url(#k0)"/>')
+    for i in range(1, len(light["xs"])):
+        x = light["xs"][i - 1]
+        o.append(f'<rect x="{x:.1f}" width="{W - x:.1f}" height="{H}" fill="url(#k{i})" mask="url(#m{i})"/>')
 
     if night > 0:
         rng = random.Random(28)
@@ -160,14 +226,23 @@ def scene(days, t):
         o.append('</g>')
     if s_alt > -7:
         x, y = place(s_alt, s_az)
-        o.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{300 if s_alt < 8 else 210}" fill="url(#halo)"/><circle cx="{x:.1f}" cy="{y:.1f}" r="{SUN_R}" fill="{"#fffaf0" if s_alt > 8 else "#ffe9c9"}"/>')
+        o.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="190" fill="url(#halo)"/><circle cx="{x:.1f}" cy="{y:.1f}" r="{SUN_R}" fill="{mix(halo, "#ffffff", max(.25, min(.9, s_alt / 12)))}"/>')
     if m_alt > 0:
         x, y = place(m_alt, m_az)
         r, k, waxing = 19, cos(2 * pi * phase), phase < .5
         lit = f'M0 {-r}A{r} {r} 0 0 {int(waxing)} 0 {r}A{abs(k) * r:.2f} {r} 0 0 {int((k > 0) != waxing)} 0 {-r}Z'
         o.append(f'<g transform="translate({x:.0f} {y:.0f})" opacity="{.45 + .55 * night:.2f}"><circle r="{120 * night:.0f}" fill="url(#mh)"/><path d="{lit}" fill="#f6f3e6"/></g>')
-    for i, (x, y, rx, ry) in enumerate([(260, 110, 300, 24), (820, 70, 360, 20), (1060, 180, 280, 22)]):
-        o.append(f'<ellipse class="c" style="animation-delay:-{i * 23}s" cx="{x}" cy="{y}" rx="{rx}" ry="{ry}" fill="url(#cl)"/>')
+    # clouds: each layer covers the share of sky the weather service reports for it
+    for i, (name, fx, fy) in enumerate((("high", 1 / 420, 1 / 34), ("mid", 1 / 170, 1 / 58), ("low", 1 / 230, 1 / 84))):
+        if wx[name] < .02: continue
+        drift = t.timestamp() / 3600 * max(4, wx["wind"]) * .012 % 500
+        a = light["opacity"][name]
+        if wx[name] > .88: o.append(f'<rect width="{W}" height="{H}" fill="url(#cloud-{name})" opacity="{a * min(1, (wx[name] - .88) / .1):.2f}"/>')
+        edges, cores = cloud_layer(min(1, wx[name]), f"{name}{t:%Y%j}", drift, fx, fy, 440)
+        o.append(f'<g class="c" style="animation-delay:-{i * 23}s" fill="url(#cloud-{name})" fill-rule="evenodd">' + "".join(f'<path opacity="{a * k:.2f}" d="{d}"/>' for k, d in zip((.35, .8), edges))
+                 + f'<g fill="url(#shade-{name})">' + "".join(f'<path opacity="{a * .4:.2f}" d="{d}"/>' for d in cores) + '</g></g>')
+    fog = light["fog"]
+    if fog > .02: o.append(f'<rect width="{W}" height="{H}" fill="{light["veil"]}" opacity="{fog:.2f}"/>')
 
     # far blocks: scenery only
     o.append('<g id="town">')
@@ -177,10 +252,12 @@ def scene(days, t):
             w, h = rng.randint(16, 44), rng.randint(low, high)
             d += f"V{BANK - h}h{w}"
             x += w
-        o.append(f'<path d="{d}V{BANK}Z" fill="{mix(glow, near, tone)}"/>')
-    lc = mix(mix(glow, near, .6), mix(glow, "#9aa6cf", .24), night)   # city light catches them at night
+        o.append(f'<path d="{d}V{BANK}Z" fill="{mix(glow, near, tone * max(.12, clearness(3)) * 1.6)}"/>')
+    lc = mix(mix(mix(glow, light["air"], .6), near, .12 + .72 * clearness(1.2)), mix(glow, "#9aa6cf", .06 + .2 * clearness(1.2)), night)   # city light catches them at night
     o.append(landmarks(lc, mix(lc, mix(glow, "#c3cbe6", .45 * night), .3), glass, night, t.astimezone(ZoneInfo("Europe/London"))))
     o.append(f'<rect y="{BANK - 170}" width="{W}" height="170" fill="url(#haze)"/>')
+
+    near = mix(glow, near, max(.45, clearness(.25)))
 
     # one building per week, one lit window per contribution
     weeks = weeks_of(days)
@@ -229,13 +306,24 @@ def scene(days, t):
     o.append(f'<rect y="{BANK - 2}" width="{W}" height="4" fill="{mix(near, "#000000", .25)}"/>')
     hull = mix(near, "#000000", .35)
     o.append(f'<g class="boat"><path fill="{hull}" d="M0 522h66l-7 10H7zM12 522v-8h36v8zM18 514v-5h14v5z"/><path fill="{glass}" d="M16 516h4v3h-4zM23 516h4v3h-4zM30 516h4v3h-4zM37 516h4v3h-4z"/></g>')
+    # rain and snow
+    snow = wx["code"] in (71, 73, 75, 77, 85, 86)
+    rain = wx["code"] in (51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82, 95, 96, 99)
+    if snow or rain:
+        rng, heavy = random.Random(4), min(1, .35 + wx["rain"] / 2)
+        tone = mix(glow, "#ffffff", .55)
+        for k in range(3):
+            pts = [(rng.uniform(-40, W + 40), rng.uniform(0, H)) for _ in range(round((70 if snow else 90) * heavy))]
+            if snow: d = "".join(f"M{x:.0f} {y + dy:.0f}h.01" for x, y in pts for dy in (0, -H))
+            else: d = "".join(f"M{x:.0f} {y + dy:.0f}l-3 15" for x, y in pts for dy in (0, -H))
+            o.append(f'<path class="{"sn" if snow else "ra"}" style="animation-delay:-{k * (5 if snow else .4)}s;animation-duration:{(15 + 3 * k) if snow else 1.3 + .25 * k}s" d="{d}" stroke="{tone}" stroke-width="{2.6 + k if snow else 1}" stroke-linecap="round" opacity="{.75 if snow else .38}"/>')
     o.append('</g></svg>')
     return "".join(o), total, per
 
 
 if __name__ == "__main__":
-    when = datetime.fromisoformat(sys.argv[3]).replace(tzinfo=timezone.utc) if len(sys.argv) > 3 else datetime.now(timezone.utc)
-    days = load(sys.argv[1])
-    svg, total, per = scene(days, when)
-    open(sys.argv[2], "w").write(svg)
-    print(sys.argv[2], len(svg) // 1024, "KB | lit windows", total, "| commits", sum(n for _, n in days), "| per window", per)
+    when = datetime.fromisoformat(sys.argv[5]).replace(tzinfo=timezone.utc) if len(sys.argv) > 5 else datetime.now(timezone.utc)
+    days, wx = load(sys.argv[1]), weather(sys.argv[2], sys.argv[3])
+    svg, total, per = scene(days, when, wx)
+    open(sys.argv[4], "w").write(svg)
+    print(sys.argv[4], len(svg) // 1024, "KB | lit windows", total, "| commits", sum(n for _, n in days), "| per window", per, "|", wx)
