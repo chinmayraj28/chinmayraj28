@@ -177,6 +177,38 @@ def landmarks(c, line, glass, night, local):
     return "".join(o)
 
 
+def contrast(a, b):
+    """WCAG contrast ratio between two hex colours."""
+    def lum(c):
+        v = [int(c[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        return luma([x / 12.92 if x <= .04045 else ((x + .055) / 1.055) ** 2.4 for x in v])
+    hi, lo = sorted((lum(a), lum(b)), reverse=True)
+    return (hi + .05) / (lo + .05)
+
+
+def labels(light, wx, near, glass, local):
+    """The time this was drawn, top left, and the key, top right, in whichever ink reads better on this sky."""
+    behind = [light["cols"][0][1], light["cols"][-1][1]] if wx["low"] < .98 else []
+    if max(wx["low"], wx["mid"], wx["high"]) > .05:
+        behind += [c for tone in ("cloud", "shade") for n in ("low", "mid", "high") if wx[n] > .05 for c in (light[tone][n][0], light[tone][n][-1])]
+    ink = max(("#0d1726", "#ffffff"), key=lambda c: min(contrast(c, b) for b in behind))
+    worst = min(contrast(ink, b) for b in behind)
+    other = "#ffffff" if ink != "#ffffff" else "#0d1726"
+    # where cloud edges cross the corners, a soft patch of haze keeps the text readable
+    mist = min(.62, (5.5 - worst) * .22) if worst < 5.5 else 0
+    patch = (f'<radialGradient id="mist"><stop offset="0" stop-color="{other}" stop-opacity="{mist:.2f}"/><stop offset=".45" stop-color="{other}" stop-opacity="{mist * .72:.2f}"/><stop offset="1" stop-color="{other}" stop-opacity="0"/></radialGradient>'
+             f'<ellipse cx="108" cy="68" rx="230" ry="120" fill="url(#mist)"/><ellipse cx="1166" cy="72" rx="200" ry="125" fill="url(#mist)"/>') if mist else ""
+    wall = near if ink != "#ffffff" else mix(near, "#ffffff", .22)
+    panes = "".join(f"M{x} {y}h3.4v3.4h-3.4z" for x in (4, 9.3, 14.6) for y in (5, 11, 17))
+    return (patch + f'<g fill="{ink}" font-family="-apple-system,BlinkMacSystemFont,\'Segoe UI\',Helvetica,Arial,sans-serif">'
+            f'<text x="34" y="72" font-size="50" font-weight="600" letter-spacing="-1">{local:%H:%M}</text>'
+            f'<text x="36" y="101" font-size="22">London, {local.day} {local:%b}</text>'
+            f'<g font-size="22"><text x="1136" y="50">one week</text><text x="1136" y="82">one commit</text><text x="1136" y="114">this week</text></g></g>'
+            f'<g transform="translate(1100 28)"><path fill="{wall}" d="M0 0h22v26H0z"/><path fill="{glass}" d="{panes}"/></g>'
+            f'<path fill="{wall}" d="M1103 66h16v16h-16z"/><path fill="{glass}" d="M1106.5 69.5h9v9h-9z"/>'
+            f'<path fill="none" stroke="{ink}" stroke-width="2" d="M1115 116V94M1098 98h25M1115 94L1102 98M1115 94L1121 98M1102 98v8"/>'), worst
+
+
 def scene(days, t, wx):
     (s_alt, s_az), (m_alt, m_az), phase = bodies(t)
     light = air_light((s_alt, s_az), wx)
@@ -317,6 +349,8 @@ def scene(days, t, wx):
             if snow: d = "".join(f"M{x:.0f} {y + dy:.0f}h.01" for x, y in pts for dy in (0, -H))
             else: d = "".join(f"M{x:.0f} {y + dy:.0f}l-3 15" for x, y in pts for dy in (0, -H))
             o.append(f'<path class="{"sn" if snow else "ra"}" style="animation-delay:-{k * (5 if snow else .4)}s;animation-duration:{(15 + 3 * k) if snow else 1.3 + .25 * k}s" d="{d}" stroke="{tone}" stroke-width="{2.6 + k if snow else 1}" stroke-linecap="round" opacity="{.75 if snow else .38}"/>')
+    text, scene.contrast = labels(light, wx, near, glass, t.astimezone(ZoneInfo("Europe/London")))
+    o.append(text)
     o.append('</g></svg>')
     return "".join(o), total, per
 
